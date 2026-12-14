@@ -177,6 +177,7 @@ struct delayed_effect_sort {
 	bool operator()(const std::pair<effect*, tevent>& lhs, const std::pair<effect*, tevent>& rhs) const;
 };
 using delayed_effect_collection = std::set<std::pair<effect*, tevent>, delayed_effect_sort>;
+std::vector<effect*> effects_by_id(const effect_collection& collection);
 using activity_map = std::unordered_map<int32_t, std::pair<int32_t, uint32_t>>;	// (counter_id, (counter_filter, count[1]|count[0]))
 struct processor {
 	struct chain_limit_t {
@@ -373,7 +374,7 @@ public:
 	return_value returns{};
 	tevent nil_event;
 
-	static int32_t field_used_count[32];
+	static const int32_t field_used_count[32];
 	explicit field(duel* pd);
 	~field() = default;
 	void reload_field_info();

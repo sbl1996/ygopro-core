@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <functional>
 
-int32_t field::field_used_count[32] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5};
+const int32_t field::field_used_count[32] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5};
 
 bool chain::chain_operation_sort(const chain& c1, const chain& c2) {
 	auto e1 = c1.triggering_effect;
@@ -978,8 +978,7 @@ void field::shuffle(uint8_t playerid, uint8_t location) {
 		if(location == LOCATION_HAND) {
 			core.shuffle_hand_check[playerid] = FALSE;
 			for(auto& pcard : svector) {
-				for(auto& i : pcard->indexer) {
-					effect* peffect = i.first;
+				for(effect* peffect : pcard->effects_by_id()) {
 					if(peffect->is_flag(EFFECT_FLAG_CLIENT_HINT) && !peffect->is_flag(EFFECT_FLAG_PLAYER_TARGET)) {
 						pduel->write_buffer8(MSG_CARD_HINT);
 						pduel->write_buffer32(pcard->get_info_location());
@@ -1327,24 +1326,33 @@ void field::release_oath_relation(effect* reason_effect) {
 		if(oeit.second == reason_effect)
 			oeit.second = 0;
 }
+// The effects of a pointer-keyed collection in registration (id) order, so the messages written while walking
+// it (client hints, counters, forced chains) do not follow allocation addresses.
+std::vector<effect*> effects_by_id(const effect_collection& collection) {
+	std::vector<effect*> result(collection.begin(), collection.end());
+	std::sort(result.begin(), result.end(), effect_sort_id);
+	return result;
+}
 void field::reset_phase(uint32_t phase) {
-	for(auto eit = effects.pheff.begin(); eit != effects.pheff.end();) {
-		auto rm = eit++;
-		if((*rm)->reset(phase, RESET_PHASE)) {
-			if((*rm)->is_flag(EFFECT_FLAG_FIELD_ONLY))
-				remove_effect(*rm);
+	for(effect* peffect : effects_by_id(effects.pheff)) {
+		if(!effects.pheff.count(peffect))
+			continue;
+		if(peffect->reset(phase, RESET_PHASE)) {
+			if(peffect->is_flag(EFFECT_FLAG_FIELD_ONLY))
+				remove_effect(peffect);
 			else
-				(*rm)->handler->remove_effect((*rm));
+				peffect->handler->remove_effect(peffect);
 		}
 	}
 }
 void field::reset_chain() {
-	for(auto eit = effects.cheff.begin(); eit != effects.cheff.end();) {
-		auto rm = eit++;
-		if((*rm)->is_flag(EFFECT_FLAG_FIELD_ONLY))
-			remove_effect(*rm);
+	for(effect* peffect : effects_by_id(effects.cheff)) {
+		if(!effects.cheff.count(peffect))
+			continue;
+		if(peffect->is_flag(EFFECT_FLAG_FIELD_ONLY))
+			remove_effect(peffect);
 		else
-			(*rm)->handler->remove_effect((*rm));
+			peffect->handler->remove_effect(peffect);
 	}
 }
 void field::add_effect_code(uint32_t code, int32_t playerid) {
@@ -2130,14 +2138,27 @@ void field::erase_grant_effect(effect* peffect) {
 	auto eit = effects.grant_effect.find(peffect);
 	if (eit == effects.grant_effect.end())
 		return;
-	for(auto& it : eit->second)
+	std::vector<std::pair<card*, effect*>> gained(eit->second.begin(), eit->second.end());
+	// Removal writes client hints; remove in registration order, not in allocation order.
+	std::sort(gained.begin(), gained.end(), [](const std::pair<card*, effect*>& a, const std::pair<card*, effect*>& b) {
+		return effect_sort_id(a.second, b.second);
+	});
+	for(auto& it : gained)
 		it.first->remove_effect(it.second);
 	effects.grant_effect.erase(eit);
 }
 int32_t field::adjust_grant_effect() {
 	int32_t adjusted = FALSE;
-	for(auto& eit : effects.grant_effect) {
-		effect* peffect = eit.first;
+	// Each grant clones effects that take new ids; walk the grants in effect-id order.
+	std::vector<effect*> grants;
+	for(auto& eit : effects.grant_effect)
+		grants.push_back(eit.first);
+	std::sort(grants.begin(), grants.end(), effect_sort_id);
+	for(effect* peffect : grants) {
+		auto found = effects.grant_effect.find(peffect);
+		if(found == effects.grant_effect.end())
+			continue;
+		auto& eit = *found;
 		if (peffect->object_type != PARAM_TYPE_EFFECT)
 			continue;
 		effect* geffect = (effect*)peffect->get_label_object();

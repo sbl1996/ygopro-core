@@ -1928,6 +1928,14 @@ int32_t card::add_effect(effect* peffect) {
 	}
 	return peffect->id;
 }
+std::vector<effect*> card::effects_by_id() const {
+	std::vector<effect*> result;
+	result.reserve(indexer.size());
+	for(auto& entry : indexer)
+		result.push_back(entry.first);
+	std::sort(result.begin(), result.end(), effect_sort_id);
+	return result;
+}
 effect_indexer::iterator card::remove_effect(effect* peffect) {
 	auto index = indexer.find(peffect);
 	if (index == indexer.end())
@@ -2054,12 +2062,9 @@ int32_t card::replace_effect(uint32_t code, uint32_t reset, int32_t count) {
 		reset = RESETS_STANDARD;
 	if(is_status(STATUS_EFFECT_REPLACED))
 		set_status(STATUS_EFFECT_REPLACED, FALSE);
-	for(auto it = indexer.begin(); it != indexer.end();) {
-		effect* const& peffect = it->first;
-		if (peffect->is_flag(EFFECT_FLAG_INITIAL))
-			it = remove_effect(peffect);
-		else
-			++it;
+	for(effect* peffect : effects_by_id()) {
+		if (indexer.count(peffect) && peffect->is_flag(EFFECT_FLAG_INITIAL))
+			remove_effect(peffect);
 	}
 	auto cr = pduel->game_field->core.copy_reset;
 	auto crc = pduel->game_field->core.copy_reset_count;
@@ -2163,15 +2168,12 @@ void card::reset(uint32_t id, uint32_t reset_type) {
 		effect_target_cards.clear();
 	}
 	bool reload = false;
-	for (auto it = indexer.begin(); it != indexer.end();) {
-		effect* const& peffect = it->first;
-		if (peffect->reset(id, reset_type)) {
+	for (effect* peffect : effects_by_id()) {
+		if (indexer.count(peffect) && peffect->reset(id, reset_type)) {
 			if (is_status(STATUS_EFFECT_REPLACED) && peffect->is_flag(EFFECT_FLAG_INITIAL) && peffect->copy_id)
 				reload = true;
-			it = remove_effect(peffect);
+			remove_effect(peffect);
 		}
-		else
-			++it;
 	}
 	if (reload) {
 		set_status(STATUS_EFFECT_REPLACED, FALSE);
@@ -2689,8 +2691,8 @@ void card::filter_immune_effect() {
 // 3. Insert overlay_target of peffect into it.
 // 4. Insert continuous target of this into it.
 void card::filter_disable_related_cards() {
-	for (auto& it : indexer) {
-		effect* const& peffect = it.first;
+	// The check list order is the order cards are re-checked (and their resets write hints).
+	for (effect* peffect : effects_by_id()) {
 		if (peffect->is_disable_related()) {
 			if (peffect->type & EFFECT_TYPE_FIELD)
 				pduel->game_field->update_disable_check_list(peffect);

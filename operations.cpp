@@ -3597,7 +3597,11 @@ int32_t field::destroy(uint16_t step, group * targets, effect * reason_effect, u
 				targets->container.insert(rep);
 			}
 		}
-		for (auto& peffect : indestructable_effect_set) {
+		// Count uses and write hints in effect-id order: std::set<effect*> is ordered by address, which
+		// follows the process's heap layout.
+		effect_set used_indestructable(indestructable_effect_set.begin(), indestructable_effect_set.end());
+		std::sort(used_indestructable.begin(), used_indestructable.end(), effect_sort_id);
+		for (auto& peffect : used_indestructable) {
 			peffect->dec_count();
 			pduel->write_buffer8(MSG_HINT);
 			pduel->write_buffer8(HINT_CARD);
@@ -4227,7 +4231,8 @@ int32_t field::send_to(uint16_t step, group * targets, effect * reason_effect, u
 		}
 		if(param->predirect->operation) {
 			tevent e;
-			e.event_cards = targets;
+			// the sent group: from step 4 on, `targets` is this unit's exargs, not a group
+			e.event_cards = param->targets;
 			e.event_player = pcard->current.controler;
 			e.event_value = 0;
 			e.reason = pcard->current.reason;

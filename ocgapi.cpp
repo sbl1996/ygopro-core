@@ -4,10 +4,13 @@
  *  Created on: 2010-5-2
  *      Author: Argon
  */
+#include <atomic>
+#include <mutex>
 #include <cstdio>
 #include <cstring>
 #include <set>
 #include "ocgapi.h"
+#include "ygoenv.h"
 #include "duel.h"
 #include "card.h"
 #include "group.h"
@@ -22,39 +25,40 @@ static uint32_t default_card_reader(uint32_t code, card_data* data) {
 static uint32_t default_message_handler(intptr_t pduel, uint32_t message_type) {
 	return 0;
 }
-static script_reader sreader = default_script_reader;
-static card_reader creader = default_card_reader;
-static message_handler mhandler = default_message_handler;
-static uint8_t buffer[0x100000];
+static std::atomic<script_reader> sreader{default_script_reader};
+static std::atomic<card_reader> creader{default_card_reader};
+static std::atomic<message_handler> mhandler{default_message_handler};
+static std::mutex duel_set_mutex;
 static std::set<duel*> duel_set;
 
 void set_script_reader(script_reader f) {
-	sreader = f;
+	sreader.store(f, std::memory_order_release);
 }
 void set_card_reader(card_reader f) {
-	creader = f;
+	creader.store(f, std::memory_order_release);
 }
 void set_message_handler(message_handler f) {
-	mhandler = f;
+	mhandler.store(f, std::memory_order_release);
 }
 uint8_t* read_script(const char* script_name, int* len) {
-	return sreader(script_name, len);
+	return sreader.load(std::memory_order_acquire)(script_name, len);
 }
 uint32_t read_card(uint32_t code, card_data* data) {
 	if (code == TEMP_CARD_ID) {
 		data->clear();
 		return 0;
 	}
-	return creader(code, data);
+	return creader.load(std::memory_order_acquire)(code, data);
 }
 uint32_t handle_message(void* pduel, uint32_t message_type) {
-	return mhandler((intptr_t)pduel, message_type);
+	return mhandler.load(std::memory_order_acquire)((intptr_t)pduel, message_type);
 }
 uint8_t* default_script_reader(const char* script_name, int* slen) {
 	FILE *fp;
 	fp = std::fopen(script_name, "rb");
 	if (!fp)
 		return nullptr;
+	static thread_local uint8_t buffer[0x100000];
 	size_t len = std::fread(buffer, 1, sizeof buffer, fp);
 	std::fclose(fp);
 	if (len >= sizeof buffer)
@@ -62,19 +66,35 @@ uint8_t* default_script_reader(const char* script_name, int* slen) {
 	*slen = (int)len;
 	return buffer;
 }
+void ygoenv::duel_deleter::operator()(duel* game) const {
+	delete game;
+}
+
+ygoenv::duel_ptr ygoenv::make_duel(uint_fast32_t seed) {
+	duel_ptr game(new duel());
+	game->random.seed(seed);
+	game->rng_version = 1;
+	return game;
+}
+
+ygoenv::duel_ptr ygoenv::make_duel_v2(const uint32_t* seeds) {
+	duel_ptr game(new duel());
+	game->random.seed(seeds, SEED_COUNT);
+	game->rng_version = 2;
+	return game;
+}
+
+// Only handles owned by the legacy C API require registration.
+static intptr_t register_duel(ygoenv::duel_ptr game) {
+	std::lock_guard<std::mutex> lock(duel_set_mutex);
+	duel_set.insert(game.get());
+	return reinterpret_cast<intptr_t>(game.release());
+}
 intptr_t create_duel(uint_fast32_t seed) {
-	duel* pduel = new duel();
-	duel_set.insert(pduel);
-	pduel->random.seed(seed);
-	pduel->rng_version = 1;
-	return (intptr_t)pduel;
+	return register_duel(ygoenv::make_duel(seed));
 }
 intptr_t create_duel_v2(uint32_t seed_sequence[]) {
-	duel* pduel = new duel();
-	duel_set.insert(pduel);
-	pduel->random.seed(seed_sequence, SEED_COUNT);
-	pduel->rng_version = 2;
-	return (intptr_t)pduel;
+	return register_duel(ygoenv::make_duel_v2(seed_sequence));
 }
 void start_duel(intptr_t pduel, uint32_t options) {
 	duel* pd = (duel*)pduel;
@@ -123,10 +143,12 @@ void start_duel(intptr_t pduel, uint32_t options) {
 }
 void end_duel(intptr_t pduel) {
 	duel* pd = (duel*)pduel;
-	if(duel_set.count(pd)) {
-		duel_set.erase(pd);
-		delete pd;
+	{
+		std::lock_guard<std::mutex> lock(duel_set_mutex);
+		if(!duel_set.erase(pd))
+			return;
 	}
+	delete pd;
 }
 void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount) {
 	if (!check_playerid(playerid))

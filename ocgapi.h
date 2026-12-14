@@ -34,6 +34,8 @@ uint32_t handle_message(void* pduel, uint32_t message_type);
 extern "C" {
 #endif
 
+// Independent duels may run concurrently. Serialize all access to a given duel, including end_duel.
+// Callbacks are process-wide and must be thread-safe. Install them before starting workers.
 OCGCORE_API void set_script_reader(script_reader f);
 OCGCORE_API void set_card_reader(card_reader f);
 OCGCORE_API void set_message_handler(message_handler f);

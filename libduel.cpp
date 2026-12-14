@@ -4817,7 +4817,8 @@ int32_t scriptlib::duel_majestic_copy(lua_State *L) {
 	check_param(L, PARAM_TYPE_CARD, 2);
 	card* pcard = *(card**) lua_touserdata(L, 1);
 	card* copy_target = *(card**) lua_touserdata(L, 2);
-	for(auto& peffect: copy_target->initial_effect) {
+	// The clones take effect ids in the copied card's registration order, not in allocation order.
+	for(effect* peffect : effects_by_id(copy_target->initial_effect)) {
 		if (!(peffect->type & (EFFECT_TYPES_CHAIN_LINK & ~EFFECT_TYPE_ACTIVATE)))
 			continue;
 		if (peffect->type & EFFECT_TYPE_XMATERIAL)
