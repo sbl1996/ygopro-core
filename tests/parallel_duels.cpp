@@ -9,6 +9,8 @@
 #include "duel.h"
 #include "effect.h"
 #include "field.h"
+#include "interpreter.h"
+#include <cstring>
 #include <cstdlib>
 #include <array>
 #include <cassert>
@@ -93,10 +95,55 @@ static void check_effect_order() {
 	assert(effects_by_id({a, b}) == expected);
 }
 
+static uint32_t effect_card(uint32_t code, card_data* data) {
+	data->code = code;
+	data->type = TYPE_EFFECT | TYPE_MONSTER;
+	data->level = 4;
+	return 0;
+}
+
+static uint8_t* runaway_script(const char* name, int* len) {
+	static const char kLoop[] =
+		"function c999999.initial_effect(c)\n"
+		"  pcall(function() while true do end end)\n"
+		"  while true do end\n"
+		"end\n";
+	if (std::strstr(name, "c999999.lua")) {
+		*len = static_cast<int>(sizeof(kLoop) - 1);
+		return reinterpret_cast<uint8_t*>(const_cast<char*>(kLoop));
+	}
+	return empty_script(name, len);
+}
+
+static int g_lua_error_hits = 0;
+static uint32_t count_lua_error(intptr_t pduel, uint32_t msg_type) {
+	char buf[256] = {};
+	get_log_message(pduel, buf);
+	if (msg_type == 1 && std::strstr(buf, "Lua instruction limit exceeded"))
+		++g_lua_error_hits;
+	return 0;
+}
+
+static void check_lua_instruction_limit() {
+	g_lua_error_hits = 0;
+	set_card_reader(effect_card);
+	set_script_reader(runaway_script);
+	set_message_handler(count_lua_error);
+	auto game = ygoenv::make_duel(7);
+	ygoenv::set_lua_instruction_limit(game, 50000);
+	new_card(ygoenv::handle(game), 999999, 0, 0, LOCATION_DECK, 0, POS_FACEDOWN_DEFENSE);
+	assert(game->lua->instruction_limit_exceeded);
+	assert(g_lua_error_hits > 0);
+	set_message_handler(nullptr);
+	set_card_reader(normal_card);
+	set_script_reader(empty_script);
+}
+
 int main() {
 	set_card_reader(normal_card);
 	set_script_reader(empty_script);
 	check_effect_order();
+	check_lua_instruction_limit();
 	const std::vector<uint8_t> reference[] = {play(false, false), play(true, false)};
 	int length = 0;
 	auto main_buffer = default_script_reader("ocgapi.h", &length);

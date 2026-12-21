@@ -49,6 +49,9 @@ public:
 	int32_t no_action{};
 	int32_t call_depth{};
 	bool enable_unsafe_feature{};
+	uint64_t instruction_limit{};
+	uint64_t instruction_count{};
+	bool instruction_limit_exceeded{};
 
 	explicit interpreter(duel* pd, bool enable_unsafe_libraries);
 	~interpreter();
@@ -76,6 +79,9 @@ public:
 	int32_t call_coroutine(int32_t f, uint32_t param_count, int32_t* yield_value, uint16_t step);
 	int32_t clone_function_ref(int32_t func_ref);
 	void* get_ref_object(int32_t ref_handler);
+	void set_instruction_limit(uint64_t limit);
+	void reset_instruction_count();
+	static void instruction_hook(lua_State* L, lua_Debug* ar);
 
 	static void card2value(lua_State* L, card* pcard);
 	static void group2value(lua_State* L, group* pgroup);

@@ -17,6 +17,42 @@
 #include <lauxlib.h>
 #include <lualib.h>
 
+namespace {
+constexpr int kLuaHookChunk = 10000;
+}
+
+void interpreter::instruction_hook(lua_State* L, lua_Debug* /*ar*/) {
+	duel* pd = interpreter::get_duel_info(L);
+	if (!pd || !pd->lua)
+		return;
+	auto* interp = pd->lua;
+	if (interp->instruction_limit == 0)
+		return;
+	interp->instruction_count += kLuaHookChunk;
+	if (interp->instruction_limit_exceeded || interp->instruction_count >= interp->instruction_limit) {
+		interp->instruction_limit_exceeded = true;
+		luaL_error(L, "Lua instruction limit exceeded");
+	}
+}
+void interpreter::set_instruction_limit(uint64_t limit) {
+	instruction_limit = limit;
+	instruction_count = 0;
+	instruction_limit_exceeded = false;
+	auto apply = [&](lua_State* L) {
+		if (limit > 0)
+			lua_sethook(L, instruction_hook, LUA_MASKCOUNT, kLuaHookChunk);
+		else
+			lua_sethook(L, nullptr, 0, 0);
+	};
+	apply(lua_state);
+	for (auto& entry : coroutines)
+		apply(entry.second.first);
+}
+void interpreter::reset_instruction_count() {
+	instruction_count = 0;
+	instruction_limit_exceeded = false;
+}
+
 interpreter::interpreter(duel* pd, bool enable_unsafe_libraries)
 	: coroutines(256), pduel(pd), enable_unsafe_feature(enable_unsafe_libraries) {
 	lua_state = luaL_newstate();
@@ -280,6 +316,10 @@ void interpreter::push_param(lua_State* L, bool is_coroutine) {
 	params.clear();
 }
 int32_t interpreter::call_function(int32_t f, uint32_t param_count, int32_t ret_count) {
+	if (instruction_limit_exceeded) {
+		params.clear();
+		return OPERATION_FAIL;
+	}
 	if (!f) {
 		interpreter::sprintf(pduel->strbuffer, "%s", "\"CallFunction\": attempt to call a null function.");
 		handle_message(pduel, 1);
@@ -324,6 +364,10 @@ int32_t interpreter::call_function(int32_t f, uint32_t param_count, int32_t ret_
 	return OPERATION_SUCCESS;
 }
 int32_t interpreter::call_card_function(card* pcard, const char* f, uint32_t param_count, int32_t ret_count) {
+	if (instruction_limit_exceeded) {
+		params.clear();
+		return OPERATION_FAIL;
+	}
 	if (param_count != params.size()) {
 		interpreter::sprintf(pduel->strbuffer, "\"CallCardFunction\"(c%d.%s): incorrect parameter count", pcard->data.get_original_code(), f);
 		handle_message(pduel, 1);
@@ -365,6 +409,10 @@ int32_t interpreter::call_card_function(card* pcard, const char* f, uint32_t par
 	return OPERATION_SUCCESS;
 }
 int32_t interpreter::call_code_function(uint32_t code, const char* f, uint32_t param_count, int32_t ret_count) {
+	if (instruction_limit_exceeded) {
+		params.clear();
+		return OPERATION_FAIL;
+	}
 	if (param_count != params.size()) {
 		interpreter::sprintf(pduel->strbuffer, "%s", "\"CallCodeFunction\": incorrect parameter count");
 		handle_message(pduel, 1);
@@ -432,6 +480,8 @@ int32_t interpreter::check_condition(int32_t f, uint32_t param_count) {
 	return OPERATION_FAIL;
 }
 int32_t interpreter::check_filter(lua_State* L, card* pcard, int32_t findex, int32_t extraargs) {
+	if (instruction_limit_exceeded)
+		return OPERATION_FAIL;
 	if (!findex || lua_isnil(L, findex))
 		return TRUE;
 	++no_action;
@@ -464,6 +514,8 @@ int32_t interpreter::check_filter(lua_State* L, card* pcard, int32_t findex, int
 	return result;
 }
 int32_t interpreter::get_operation_value(card* pcard, int32_t findex, int32_t extraargs) {
+	if (instruction_limit_exceeded)
+		return OPERATION_FAIL;
 	if(!findex || lua_isnil(current_state, findex))
 		return 0;
 	++no_action;
@@ -561,6 +613,10 @@ int32_t interpreter::get_function_value(int32_t f, uint32_t param_count, std::ve
 }
 int32_t interpreter::call_coroutine(int32_t f, uint32_t param_count, int32_t* yield_value, uint16_t step) {
 	*yield_value = 0;
+	if (instruction_limit_exceeded) {
+		params.clear();
+		return COROUTINE_ERROR;
+	}
 	if (!f) {
 		interpreter::sprintf(pduel->strbuffer, "%s", "\"CallCoroutine\": attempt to call a null function");
 		handle_message(pduel, 1);
@@ -577,6 +633,8 @@ int32_t interpreter::call_coroutine(int32_t f, uint32_t param_count, int32_t* yi
 	lua_State* rthread;
 	if (it == coroutines.end()) {
 		rthread = lua_newthread(lua_state);
+		if (instruction_limit > 0)
+			lua_sethook(rthread, instruction_hook, LUA_MASKCOUNT, kLuaHookChunk);
 		const auto threadref = luaL_ref(lua_state, LUA_REGISTRYINDEX);
 		function2value(rthread, f);
 		if(!lua_isfunction(rthread, -1)) {

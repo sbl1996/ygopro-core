@@ -84,6 +84,11 @@ ygoenv::duel_ptr ygoenv::make_duel_v2(const uint32_t* seeds) {
 	return game;
 }
 
+void ygoenv::set_lua_instruction_limit(const duel_ptr& game, uint64_t limit) {
+	if (game && game->lua)
+		game->lua->set_instruction_limit(limit);
+}
+
 // Only handles owned by the legacy C API require registration.
 static intptr_t register_duel(ygoenv::duel_ptr game) {
 	std::lock_guard<std::mutex> lock(duel_set_mutex);
@@ -173,9 +178,16 @@ int32_t get_message(intptr_t pduel, uint8_t* buf) {
 }
 uint32_t process(intptr_t pduel) {
 	duel* pd = (duel*)pduel;
+	if (pd->lua)
+		pd->lua->reset_instruction_count();
 	uint32_t result = 0; 
 	do {
 		result = pd->game_field->process();
+		if (pd->lua && pd->lua->instruction_limit_exceeded) {
+			interpreter::sprintf(pd->strbuffer, "%s", "Lua instruction limit exceeded");
+			handle_message(pd, 1);
+			break;
+		}
 	} while ((result & PROCESSOR_BUFFER_LEN) == 0 && (result & PROCESSOR_FLAG) == 0);
 	return result;
 }
